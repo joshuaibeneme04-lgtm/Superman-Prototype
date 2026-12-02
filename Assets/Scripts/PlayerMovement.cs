@@ -101,7 +101,7 @@ public class PlayerMovement : MonoBehaviour
 
     private void HandleFlightMovement(Vector2 input, bool boost)
     {
-        if (controls.Player.Land.WasPressedThisFrame())
+        if (controls.Player.Land.WasPressedThisFrame()) 
         {
             state = MoveState.Landing;
             return;
@@ -110,6 +110,7 @@ public class PlayerMovement : MonoBehaviour
         //Full 3D directions
 
         Vector3 dir = cam.forward * input.y + cam.right * input.x;
+        if (controls.Player.Fly.IsPressed()) dir += Vector3.up;
         bool hasInput = dir.sqrMagnitude > 0.01f;
         if (hasInput) dir.Normalize();
 
@@ -123,7 +124,7 @@ public class PlayerMovement : MonoBehaviour
     //Landing movement logic
     private void HandleLanding(Vector2 input)
     {
-        if (controls.Player.Fly.WasPressedThisFrame()) Debug.Log("Jump pressed");
+        if (controls.Player.Fly.WasPressedThisFrame())
         {
             state = MoveState.Flying;
             return;
