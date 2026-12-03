@@ -21,6 +21,7 @@ public class PlayerMovement : MonoBehaviour
 
     [SerializeField] private float landingSpeed = 5f; // Speed at which the player lands
     [SerializeField] private float landingHorizontalFactor = 0.5f; // Factor to reduce horizontal speed during landing
+    [SerializeField] private float takeoffDelay = 0.4f;  // Match the animation's setting
 
     private CharacterController controller;
     private Transform cam;
@@ -30,12 +31,15 @@ public class PlayerMovement : MonoBehaviour
     private float currentSpeed;
     private float verticalVelocity;
     private Vector3 flightVelocity;
+    private Animator animator;
+    private float takeoffTimer;
 
    
     void Start()
     {
         controller = GetComponent<CharacterController>();
         cam = Camera.main.transform;
+        animator = GetComponentInChildren<Animator>();
     }
 
     // Update is called once per frame
@@ -57,8 +61,16 @@ public class PlayerMovement : MonoBehaviour
             case MoveState.Landing:
                 HandleLanding(input);
                 break;
-            }
         }
+
+        if (animator != null)
+        {
+            animator.SetFloat("Speed", currentSpeed, 0.1f, Time.deltaTime);
+            animator.SetFloat("FlightSpeed", flightVelocity.magnitude, 0.1f, Time.deltaTime);
+            animator.SetBool("IsFlying", state != MoveState.Grounded);
+            animator.SetBool("IsLanding", state == MoveState.Landing);
+        }
+    }
 
         //Grounded movement logic
         private void HandleGroundedMovement(Vector2 input, bool wantsToRun)
@@ -96,7 +108,9 @@ public class PlayerMovement : MonoBehaviour
     {
         state = MoveState.Flying;
         verticalVelocity = 0f;
-        flightVelocity = Vector3.up * takeoffSpeed;
+        flightVelocity = Vector3.zero;
+        takeoffTimer = takeoffDelay;
+        if (animator != null) animator.SetTrigger("Takeoff");
     }
 
     private void HandleFlightMovement(Vector2 input, bool boost)
@@ -106,7 +120,12 @@ public class PlayerMovement : MonoBehaviour
             state = MoveState.Landing;
             return;
         }
-
+        if (takeoffTimer > 0f)
+        {
+            takeoffTimer -= Time.deltaTime;
+            if (takeoffTimer <= 0f) flightVelocity = Vector3.up * takeoffSpeed;
+            else return;
+        }
         //Full 3D directions
 
         Vector3 dir = cam.forward * input.y + cam.right * input.x;
