@@ -12,10 +12,13 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private float gravity = -25f; // Gravity force applied to the player
     [SerializeField] private float groundStickForce = -2f; // Force applied to keep the player grounded
 
-    
+    [SerializeField] private float strafeTurnSpeed = 15f; // How fast the body snaps to face the camera
+    [SerializeField] private float strafeAnimSpeed = 30f; // How fast MoveX/MoveZ follow the real movement
+
     [SerializeField] private float flightSpeed = 10f; // Speed at which the player flies
     [SerializeField] private float boostSpeed = 25f; // Speed at which the player boosts while flying
-    [SerializeField] private float flightAcceleration = 15f; // How quickly the player accelerates to the target flight speed
+    [SerializeField] private float flightSmoothTime = 0.35f;// Higher = slower to reach speed
+    [SerializeField] private float flightStopSmoothTime = 0.6f; // Higher = longer glide when you let go
     [SerializeField] private float flightTurnSpeed = 8f; // How quickly the player turns to face the movement direction while flying
     [SerializeField] private float takeoffSpeed = 8f; // Speed at which the player takes off from the ground
 
@@ -31,15 +34,24 @@ public class PlayerMovement : MonoBehaviour
     private float currentSpeed;
     private float verticalVelocity;
     private Vector3 flightVelocity;
+    private Vector3 flightVelocityRef; // For SmoothDamp
     private Animator animator;
     private float takeoffTimer;
+    private Vector3 lastMoveDirection;
+    private bool isStrafing;
+    private Vector2 animMoveTarget;
+    private Vector2 animMove;
 
-   
+
     void Start()
     {
         controller = GetComponent<CharacterController>();
         cam = Camera.main.transform;
         animator = GetComponentInChildren<Animator>();
+        lastMoveDirection = transform.forward;
+        lastMoveDirection.y = 0f;
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
     }
 
     // Update is called once per frame
@@ -63,17 +75,11 @@ public class PlayerMovement : MonoBehaviour
                 break;
         }
 
-        if (animator != null)
-        {
-            animator.SetFloat("Speed", currentSpeed, 0.1f, Time.deltaTime);
-            animator.SetFloat("FlightSpeed", flightVelocity.magnitude, 0.1f, Time.deltaTime);
-            animator.SetBool("IsFlying", state != MoveState.Grounded);
-            animator.SetBool("IsLanding", state == MoveState.Landing);
-        }
+        UpdateAnimator();
     }
 
-        //Grounded movement logic
-        private void HandleGroundedMovement(Vector2 input, bool wantsToRun)
+    //Grounded movement logic
+    private void HandleGroundedMovement(Vector2 input, bool wantsToRun)
     {
         if (controls.Player.Fly.WasPressedThisFrame())
         {
@@ -81,25 +87,39 @@ public class PlayerMovement : MonoBehaviour
             return;
         }
 
+        bool strafing = controls.Player.Strafe.IsPressed();
+        isStrafing = strafing;
+
         Vector3 moveDirection = GetFlatCameraDirection(input);
         bool hasInput = moveDirection.sqrMagnitude > 0.01f;
-
+        if (hasInput) lastMoveDirection = moveDirection;
         float targetSpeed = hasInput ? (wantsToRun ? runSpeed : walkSpeed) : 0f;
         currentSpeed = Mathf.MoveTowards(currentSpeed, targetSpeed, acceleration * Time.deltaTime);
 
-        if (hasInput)
+        if (strafing)
         {
-            Quaternion targetRotation = Quaternion.LookRotation(moveDirection);
-            transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, turnSpeed * Time.deltaTime);
+            Vector3 camFlat = GetFlatCameraForward();
+            if (camFlat.sqrMagnitude > 0.001f)
+            {
+                transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(camFlat), strafeTurnSpeed * Time.deltaTime);
+            }
         }
 
+        else if (hasInput)
+        {
+            transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(moveDirection), Smooth(turnSpeed));
+        }
+
+       
         if (controller.isGrounded && verticalVelocity < 0f)
             verticalVelocity = groundStickForce;
         else
             verticalVelocity += gravity * Time.deltaTime;
+        Vector3 horizontalVelocity = lastMoveDirection * currentSpeed;
+        controller.Move((horizontalVelocity + Vector3.up * verticalVelocity) * Time.deltaTime);
 
-        Vector3 horizontal = (hasInput ? moveDirection : transform.forward) * currentSpeed;
-        controller.Move((horizontal + Vector3.up * verticalVelocity) * Time.deltaTime);
+        Vector3 localVelocity = transform.InverseTransformDirection(horizontalVelocity);
+        animMoveTarget = new Vector2(localVelocity.x, localVelocity.z);
 
     }
 
@@ -107,15 +127,18 @@ public class PlayerMovement : MonoBehaviour
     private void StartFlight()
     {
         state = MoveState.Flying;
+        isStrafing = false;
         verticalVelocity = 0f;
         flightVelocity = Vector3.zero;
+        flightVelocityRef = Vector3.zero;
         takeoffTimer = takeoffDelay;
+
         if (animator != null) animator.SetTrigger("Takeoff");
     }
 
     private void HandleFlightMovement(Vector2 input, bool boost)
     {
-        if (controls.Player.Land.WasPressedThisFrame()) 
+        if (controls.Player.Land.WasPressedThisFrame())
         {
             state = MoveState.Landing;
             return;
@@ -135,7 +158,9 @@ public class PlayerMovement : MonoBehaviour
 
         float targetSpeed = boost ? boostSpeed : flightSpeed;
         Vector3 targetVelocity = hasInput ? dir * targetSpeed : Vector3.zero;
-        flightVelocity = Vector3.MoveTowards(flightVelocity, targetVelocity, flightAcceleration * Time.deltaTime);
+
+        float smoothTime = hasInput ? flightSmoothTime : flightStopSmoothTime;
+        flightVelocity = Vector3.SmoothDamp(flightVelocity, targetVelocity, ref flightVelocityRef, smoothTime);
 
         controller.Move(flightVelocity * Time.deltaTime);
         RotateDuringFlight();
@@ -151,8 +176,7 @@ public class PlayerMovement : MonoBehaviour
 
         Vector3 flatDir = GetFlatCameraDirection(input);
         Vector3 targetVelocity = flatDir * (flightSpeed * landingHorizontalFactor) + Vector3.down * landingSpeed;
-        flightVelocity = Vector3.MoveTowards(flightVelocity, targetVelocity, flightAcceleration * Time.deltaTime);
-        controller.Move(flightVelocity * Time.deltaTime);
+        flightVelocity = Vector3.SmoothDamp(flightVelocity, targetVelocity, ref flightVelocityRef, flightSmoothTime);        controller.Move(flightVelocity * Time.deltaTime);
         //Stand upright while descending
         Vector3 flatForward = transform.forward;
         flatForward.y = 0f;
@@ -168,6 +192,35 @@ public class PlayerMovement : MonoBehaviour
 
     }
 
+    private void UpdateAnimator()
+    {
+        if (animator == null) return;
+
+        bool grounded = state == MoveState.Grounded;
+
+        Vector2 target = grounded ? animMoveTarget : Vector2.zero;
+        animMove = Vector2.MoveTowards(animMove, target, strafeAnimSpeed * Time.deltaTime);
+
+        animator.SetFloat("Speed", currentSpeed);
+        animator.SetFloat("FlightSpeed", flightVelocity.magnitude);
+        animator.SetFloat("MoveX", animMove.x);
+        animator.SetFloat("MoveZ", animMove.y);
+        animator.SetBool("IsStrafing", grounded && isStrafing);
+        animator.SetBool("IsFlying", !grounded);
+        animator.SetBool("IsLanding", state == MoveState.Landing);
+    }
+
+    private static float Smooth(float speed)
+    {
+        return 1f - Mathf.Exp(-speed * Time.deltaTime);
+    }
+
+    private Vector3 GetFlatCameraForward()
+    {
+        Vector3 camForward = cam.forward;
+        camForward.y = 0f;
+        return camForward.normalized;
+    }
     private Vector3 GetFlatCameraDirection(Vector2 input)
 
     {
@@ -186,21 +239,28 @@ public class PlayerMovement : MonoBehaviour
     {
         Vector3 horizontal = new Vector3(flightVelocity.x, 0f, flightVelocity.z);
 
+        float t = Smooth(flightTurnSpeed);
+
         if (horizontal.magnitude > 1f)
         {
             Quaternion target = Quaternion.LookRotation(flightVelocity.normalized, Vector3.up);
-            transform.rotation = Quaternion.Slerp(transform.rotation, target, flightTurnSpeed * Time.deltaTime);
+            transform.rotation = Quaternion.Slerp(transform.rotation, target, t);
 
         }
         else
         {
-            Vector3 flatForward = transform.forward;
-            flatForward.y = 0f;
-            if (flatForward.sqrMagnitude < 0.001f)
-                flatForward = Vector3.forward;
-            transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(flatForward.normalized), flightTurnSpeed * Time.deltaTime);
+            RotateUpright(t);
         }
     }
+        private void RotateUpright(float t)
+    {
+        Vector3 flatForward = transform.forward;
+        flatForward.y = 0f;
+        if (flatForward.sqrMagnitude < 0.001f) flatForward = Vector3.forward;
+        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(flatForward.normalized), t);
+    }
+
+      
         
            
           void Awake() => controls = new InputSystem_Actions();
